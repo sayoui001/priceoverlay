@@ -51,6 +51,7 @@ def get(url, limit=MAX_BYTES):
 
 def save(f, data):
     """Write to a temporary name first, so a crash cannot leave half a file."""
+    f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f.name + '.tmp')
     tmp.write_bytes(data)
     tmp.replace(f)
@@ -112,7 +113,7 @@ def fetch_icon(url):
     if not f.exists():
         try:
             data = get(url)
-        except OSError:     # one missing icon only loses that item
+        except (OSError, ValueError):     # one missing or bad icon only loses that item
             return
         if data.startswith(b'\x89PNG'):
             save(f, data)

@@ -59,10 +59,17 @@ class Book:
 
     def open(self, img):
         """The book is open; sets self.dy to where it is."""
+        if img is None or img.ndim != 3:
+            return False
         h, w = self.corner.shape
+        ih, iw = img.shape[:2]
         for dy in DROPS:
             x, y = round(CORNER[0] * self.k), round((CORNER[1] + dy) * self.k) - self.area()[1]
-            part = cv2.cvtColor(img[y - 8:y + h + 8, x - 8:x + w + 8], cv2.COLOR_BGR2GRAY)
+            y0, y1 = max(0, y - 8), min(ih, y + h + 8)
+            x0, x1 = max(0, x - 8), min(iw, x + w + 8)
+            if y1 - y0 < h or x1 - x0 < w:
+                continue
+            part = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
             if cv2.matchTemplate(part, self.corner, cv2.TM_CCOEFF_NORMED).max() > .6:
                 self.dy = dy
                 return True
