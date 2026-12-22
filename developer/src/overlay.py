@@ -13,8 +13,8 @@ import tkinter as tk
 from ctypes import wintypes
 
 import cv2
+import mss
 import numpy as np
-from PIL import ImageGrab
 
 import expedition
 import match as M
@@ -67,6 +67,7 @@ class Reader:
         self.tabs = {stash.PART[t]: stash.Tab(items, places, stash.FRAMES_OWN.get(t, stash.FRAMES)) for t, places in stash.LAYOUT.items()}     # {part: Tab}
         self.divine, self.exalted = items['Divine Orb']['chaos'], items['Exalted Orb']['chaos']
         self.h = None
+        self.favours_open = False
 
     def resize(self, h):
         self.h = h
@@ -111,7 +112,9 @@ class Reader:
     def read(self, img):
         """[(column, row, width, text, colour)] for a grab of box(), or [] when the Favours window is closed."""
         if not self.open(img):
+            self.favours_open = False
             return []
+        self.favours_open = True
         x0, y0 = self.box()[:2]
         x0, y0 = x0 - self.move[0] * self.k, y0 - self.move[1] * self.k
         s = round(self.cell)
@@ -223,7 +226,23 @@ class Overlay:
         # keep our labels out of the screen grab: a label over an icon hides it, so labels would blink on and off
         if not user32.SetWindowDisplayAffinity(wintypes.HWND(h), 0x11):
             raise OSError('needs Windows 10 version 2004 or later')
+        self.sct = mss.mss()
+        self.root.bind('<Destroy>', self._on_destroy)
         self.loop()
+
+    def _on_destroy(self, event):
+        if event.widget is self.root and getattr(self, 'sct', None) is not None:
+            self.sct.close()
+            self.sct = None
+
+    def grab(self, box):
+        """Grab screen rectangle (left, top, right, bottom) as a BGR numpy array."""
+        left, top, right, bottom = box
+        width, height = right - left, bottom - top
+        if width <= 0 or height <= 0:
+            raise ValueError(f'invalid capture box: {box}')
+        raw = self.sct.grab({'left': left, 'top': top, 'width': width, 'height': height})
+        return np.asarray(raw)[:, :, :3]
 
     def toggle(self):
         self.on = not self.on
@@ -253,13 +272,13 @@ class Overlay:
         if self.reader.h != h:
             self.reader.resize(h)
         rd, labels = self.reader, []
-        grabs = [(rd.box(), rd.favours) if self.parts.get('favours', True) else None,
-                 (rd.book.box(), rd.expedition) if self.parts.get('expedition', True) else None,
-                 (rd.stash_box(self.parts), lambda img: rd.stash(img, self.parts)) if rd.stash_box(self.parts) else None]
-        for b, read in filter(None, grabs):
-            grab = ImageGrab.grab((x + b[0], y + b[1], x + b[2], y + b[3]), all_screens=True)
-            labels = read(cv2.cvtColor(np.array(grab), cv2.COLOR_RGB2BGR))
-            if labels:
+        stash_box = rd.stash_box(self.parts)
+        grabs = [('favours', rd.box(), rd.favours) if self.parts.get('favours', True) else None,
+                 ('expedition', rd.book.box(), rd.expedition) if self.parts.get('expedition', True) else None,
+                 ('stash', stash_box, lambda img: rd.stash(img, self.parts)) if stash_box else None]
+        for part, b, read in filter(None, grabs):
+            labels = read(self.grab((x + b[0], y + b[1], x + b[2], y + b[3])))
+            if labels or (part == 'favours' and rd.favours_open):
                 break
         self.status, self.count = 'show' if labels else 'wait', len(labels)
         self.draw((x, y), labels)
