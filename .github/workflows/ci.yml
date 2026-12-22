@@ -15,9 +15,10 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: '3.12'
+          activate-environment: true
 
       - name: Install dependencies
-        run: uv pip install --system -r developer/src/requirements.txt
+        run: uv pip install -r developer/src/requirements.txt
 
       - name: Syntax check
         run: python -m compileall -q developer/src
