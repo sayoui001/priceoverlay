@@ -39,8 +39,13 @@ def check():
         raise
     if number(r['tag_name']) <= number(VERSION):
         return None
-    a = next(a for a in r['assets'] if a['name'] == ASSET)
-    return {'tag': r['tag_name'], 'url': a['browser_download_url'], 'sha256': a['digest'].removeprefix('sha256:'),
+    a = next((a for a in r.get('assets', []) if a.get('name') == ASSET), None)
+    if not a:
+        raise ValueError(f'missing release asset: {ASSET}')
+    digest = a.get('digest')
+    if not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-fA-F]{64}', digest):
+        raise ValueError(f'invalid checksum digest for {ASSET}')
+    return {'tag': r['tag_name'], 'url': a['browser_download_url'], 'sha256': digest.removeprefix('sha256:').lower(),
             'notes': plain(r.get('body'))}
 
 
@@ -58,14 +63,19 @@ def install(new):
     if not new['url'].startswith(f'https://github.com/{REPO}/releases/download/'):
         raise ValueError('unexpected download address: ' + new['url'])
     data = prices.get(new['url'], MAX_EXE)
-    if hashlib.sha256(data).hexdigest() != new['sha256']:
+    if hashlib.sha256(data).hexdigest() != new['sha256'].lower():
         raise ValueError('checksum does not match')
     NEW.write_bytes(data)
-    EXE.replace(OLD)
+    try:
+        EXE.replace(OLD)
+    except OSError:
+        NEW.unlink(missing_ok=True)
+        raise
     try:
         NEW.replace(EXE)
     except OSError:
         OLD.replace(EXE)
+        NEW.unlink(missing_ok=True)
         raise
 
 
@@ -78,8 +88,11 @@ def clean():
     """Delete unpacked files left by a crash, and the previous version; it may still be closing."""
     if SINGLE:
         for d in UNPACKED.parent.glob('_MEI*'):
-            if UNPACKED.parent.name == 'run' and d != UNPACKED and time.time() - d.stat().st_mtime > 3600:
-                shutil.rmtree(d, ignore_errors=True)
+            try:
+                if UNPACKED.parent.name == 'run' and d != UNPACKED and time.time() - d.stat().st_mtime > 3600:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                continue
         for _ in range(30):
             try:
                 OLD.unlink(missing_ok=True)

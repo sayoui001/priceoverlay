@@ -25,22 +25,31 @@ ABYSS = LAYOUT['Abyss']
 PART = {'Abyss': 'abyss', 'Ritual': 'ritual_tab', 'Essence': 'essence', 'Delirium': 'delirium', 'Expedition': 'expedition_tab', 'Fragment': 'fragment', 'Socketable': 'rune'}   # only tabs in stash.json are read
 
 
+_KERNEL = np.ones((2, 2), np.uint8)
+
+
 def owned(core):
     """An owned item lies on blue (green under the mouse), or its art fills the place; an empty place shows a faint icon on grey or brown."""
     core = core[::2, ::2]       # a quarter of the pixels tells the same
     n = len(core)
-    e, w = round(n * .1), round(n * .2)
+    if n < 4:
+        return False
+    e = max(1, round(n * .1))
+    w = max(e + 1, round(n * .2))
+    if w >= n - e or n // 2 >= n - e:
+        return False
     b, g, r = np.median(np.concatenate([core[e:w, n // 2:-e].reshape(-1, 3), core[-w:-e, e:-e].reshape(-1, 3)]), 0)
     # big art (Perfect Essences) hides the blue; faint icons stay below 63 on grabs of every tab, owned ones above 75
     # the faint purple runes tint an empty place blue, but nothing in it is bright: at most 64, owned items above 100
     # (inside only: the frame is bright and gets in when the tab was located a px or two off)
-    return max(b, g) - r > 8 and np.percentile(core[e:-e, e:-e].max(2), 97) > 95 or np.percentile(core.max(2), 90) > 70
+    inner = core[e:-e, e:-e]
+    return bool(max(b, g) - r > 8 and (inner.max(2) > 95).mean() > 0.03 or (core.max(2) > 70).mean() > 0.10)
 
 
 def edges(img, k, q=Q):
     """Outlines of a grab at q of 1080, for Tab.locate(). The whole left of the game window: one per grab, shared by every tab."""
     g = cv2.cvtColor(cv2.resize(img, None, fx=q / k, fy=q / k, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-    return cv2.dilate(cv2.Canny(g, 40, 100), np.ones((2, 2), np.uint8))
+    return cv2.dilate(cv2.Canny(g, 40, 100), _KERNEL)
 
 
 def outline(frames, ox, oy, q):
@@ -72,8 +81,8 @@ class Tab:
         self.matchers = {s: M.Matcher(self.icons, s * self.k) for s in sizes}     # every icon at each place size
         self.found = []
 
-    def locate(self, img, e):
-        """[(fit, (x, y) shift at 1080 of the panel, places of the page)], best first: where the frames of each page fit the outlines e best."""
+    def _candidates(self, e):
+        """[(fit, x, y, full, ox, oy, spots)], best first: rough frame matches before full-size refine()."""
         out = []
         for small, full, ox, oy, spots in self.pages:
             if small.shape[0] <= e.shape[0] and small.shape[1] <= e.shape[1]:
@@ -82,9 +91,13 @@ class Tab:
                     _, score, _, (x, y) = cv2.minMaxLoc(fit)
                     if score <= self.frames:
                         break
-                    out.append((score, self.refine(img, full, round(x / Q), round(y / Q), ox, oy), spots))
+                    out.append((score, round(x / Q), round(y / Q), full, ox, oy, spots))
                     fit[max(0, y - 3):y + 4, max(0, x - 3):x + 4] = 0
         return sorted(out, key=lambda s: -s[0])
+
+    def locate(self, img, e):
+        """[(fit, (x, y) shift at 1080 of the panel, places of the page)], best first: where the frames of each page fit the outlines e best."""
+        return [(score, self.refine(img, full, x, y, ox, oy), spots) for score, x, y, full, ox, oy, spots in self._candidates(e)]
 
     def refine(self, img, full, x, y, ox, oy):
         """The same fit at full size around x, y (top-left of the frames at 1080): Q alone is off by up to 4 px, places need 2."""
@@ -101,7 +114,8 @@ class Tab:
         """[(name, x, bottom y in the game window)] of the owned items, or [] when the tab is not open.
         img: grab of the game window from its top-left corner, e: edges() of it."""
         self.found = []
-        for fit, shift, spots in self.locate(img, e):
+        for fit, rx, ry, full, ox, oy, spots in self._candidates(e):
+            shift = self.refine(img, full, rx, ry, ox, oy)
             self.found = self.scan(img, shift, spots, fit)
             if self.found:
                 self.shift = shift

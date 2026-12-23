@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev, 'feat/**', 'fix/**', 'perf/**', 'ci/**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+          activate-environment: true
+
+      - name: Install dependencies
+        run: uv pip install -r developer/src/requirements.txt
+
+      - name: Syntax check
+        run: python -m compileall -q developer/src
+
+      - name: Run offline unit tests
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem developer/tests/test_*.py | Where-Object { $_.Name -ne 'test_match.py' }
+          if ($files.Count -eq 0) {
+            Write-Host "No offline unit test files found on this branch."
+            exit 0
+          }
+          foreach ($f in $files) {
+            Write-Host "Running $($f.Name)..."
+            python $f.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

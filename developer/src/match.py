@@ -68,7 +68,8 @@ def prepare(icon, size, cells=(1, 1)):
     wt = np.repeat(wt, 3, 2)
     wt /= wt.sum()
     t = rgb - (wt * rgb).sum()
-    return t / np.sqrt((wt * t * t).sum()), wt, rgb
+    denom = np.sqrt((wt * t * t).sum())
+    return (t / denom if denom > 1e-6 else np.zeros_like(t)), wt, rgb
 
 
 def ab(bgr, cells):
@@ -103,6 +104,8 @@ class Matcher:
         """icons: {name: BGRA array}; cell: cell size in px on this screen."""
         w, h = self.cells = cells
         self.names = list(icons)
+        self._index = {name: i for i, name in enumerate(self.names)}
+        self._name_set = set(self.names)
         self.size = round(cell * w), round(cell * h)
         n = 24 if w * h == 1 else 12    # px a cell in the shortlist copies
         self.small = n * w, n * h
@@ -155,11 +158,17 @@ class Matcher:
         at = score.argmax(1)
         res = [(float(score[i, b]), k, b) for i, (k, b) in enumerate(zip(top, at))]
         best = max(res)[0]
-        near = [(v + .5 * cos(chroma(crops[b].reshape(sy, sx, 3), self.cells), self.hue[k]), v, k) for v, k, b in res if v > best - CLOSE]
+        chromas = {}
+        near = []
+        for v, k, b in res:
+            if v > best - CLOSE:
+                if b not in chromas:
+                    chromas[b] = chroma(crops[b].reshape(sy, sx, 3), self.cells)
+                near.append((v + .5 * cos(chromas[b], self.hue[k]), v, k))
         near.sort(reverse=True)
         name, score = self.names[near[0][2]], near[0][1]
         base = name.removeprefix('Greater ').removeprefix('Perfect ')
-        if base in self.names and 'Perfect ' + base in self.names and 'Greater ' + base in self.names and 'Orb' in base:
+        if base in self._name_set and 'Perfect ' + base in self._name_set and 'Greater ' + base in self._name_set and 'Orb' in base:
             name = TIERS[numeral(core)] + base
         for v, _, k in near[1:]:
             if self.art[k] != self.art[near[0][2]]:     # skip other tiers of the same art
@@ -169,10 +178,20 @@ class Matcher:
     def follow(self, img, x, y, name):
         """How far the colours at x, y follow the icon's: near 1, or near 0 for an item drawn without colour."""
         x, y, (w, h) = round(x), round(y), self.size
-        art, want = self.tint[self.names.index(name)]
-        pad = plain(img[y - SHIFT:y + h + SHIFT, x - SHIFT:x + w + SHIFT].astype(np.float32))
+        if x < SHIFT or y < SHIFT:
+            return 1.0
+        art, want = self.tint[self._index[name]]
+        denom = float((want * want).sum())
+        if denom <= 1e-6:
+            return 1.0
+        crop = img[y - SHIFT:y + h + SHIFT, x - SHIFT:x + w + SHIFT]
+        if crop.shape[:2] != (h + 2 * SHIFT, w + 2 * SHIFT):
+            return 1.0
+        pad = plain(crop.astype(np.float32))
+        lab = cv2.cvtColor(np.clip(pad, 0, 255).astype(np.float32) / 255, cv2.COLOR_BGR2Lab)[..., 1:]
+        small = (16 * self.cells[0], 16 * self.cells[1])
         # best of every shift: small coloured details miss each other when a pixel or two off
-        return max(float((ab(pad[j:j + h, i:i + w], self.cells)[art] * want).sum()) for j in range(2 * SHIFT + 1) for i in range(2 * SHIFT + 1)) / (want * want).sum()
+        return max(float((cv2.resize(lab[j:j + h, i:i + w], small, interpolation=cv2.INTER_AREA)[art] * want).sum()) for j in range(2 * SHIFT + 1) for i in range(2 * SHIFT + 1)) / denom
 
     def grey(self, img, x, y, name):
         """The item at x, y was just deferred or bought: the game draws it without colour, so Omens of one shape look alike."""

@@ -12,9 +12,12 @@ import tkinter as tk
 import webbrowser
 from tkinter import messagebox, ttk
 
+import log
 import overlay
 import prices
 import update
+
+logger = log.get('app')
 
 NAME = 'Price Overlay'
 REFRESH = 30 * 60       # s between price downloads
@@ -51,7 +54,8 @@ class App:
         self.league = None              # slug in use
         self.names = {}                 # {league name: slug}
         self.busy, self.done, self.failed = False, None, False
-        self.progress, self.due, self.tried = '', 0, -RETRY
+        self.progress, self.due, self.version_due, self.tried = '', 0, 0, -RETRY
+        self.price_at = None            # cached mtime of the active league's price file
         self.new, self.version = None, ''     # newer release, and what the version button is doing: see VERSION_TEXT
         self.whatsnew = None            # release notes to show once, after an update
         self.build()
@@ -158,6 +162,7 @@ class App:
 
     def show_notes(self, head, notes, install=False):
         """Release notes: before an update with a button to install it, or after one."""
+        self.root.update_idletasks()
         w = self.window(f'{NAME} · มีอะไรใหม่')
         card = tk.Frame(w, bg=CARD, padx=16, pady=12)
         card.pack(fill='x')
@@ -189,6 +194,7 @@ class App:
 
     def check_version(self):
         self.version = 'check'
+        self.version_due = time.monotonic() + REFRESH
         threading.Thread(target=self.look, daemon=True).start()
 
     def look(self):
@@ -196,28 +202,31 @@ class App:
             self.new = update.check()
             self.version = 'new' if self.new else 'latest'
         except Exception as e:
-            print('version check failed:', e)
+            logger.warning('version check failed: %s', e)
             self.version = 'unknown'
 
     def read_notes(self):
         try:
             self.whatsnew = update.notes() or 'ไม่มีรายละเอียด'
         except Exception as e:
-            print('release notes failed:', e)
+            logger.warning('release notes failed: %s', e)
 
     def install(self):
         try:
             update.install(self.new)
             self.version = 'restart'
         except Exception as e:
-            print('update failed:', e)
+            logger.warning('update failed: %s', e)
             self.version = 'failed'
 
     def choose(self, _):
-        slug = self.names[self.box.get()]
+        slug = self.names.get(self.box.get())
         self.box.selection_clear()
+        if not slug:
+            return
         if slug != self.league:
             self.league = slug
+            self.price_at = None
             self.overlay.reader = None      # never show prices of the other league
             save_settings(league=slug)
             self.start()
@@ -234,7 +243,7 @@ class App:
             if not self.names:
                 names = prices.leagues()
         except Exception as e:
-            print('league list failed:', e)
+            logger.warning('league list failed: %s', e)
         league = league or pick(names)
         f = prices.price_file(league)
         before = f.stat().st_mtime_ns if f.exists() else 0
@@ -245,27 +254,37 @@ class App:
             if height:
                 reader.resize(height)       # slow, so not in the window's thread
         except Exception as e:
-            print('price download failed:', e)
+            logger.warning('price download failed: %s', e)
         self.done = league, names, reader, fresh
 
     def poll(self):
         if self.done:
             (league, names, reader, fresh), self.done, self.busy = self.done, None, False
             self.league, self.failed = league, not fresh
+            try:
+                self.price_at = prices.price_file(league).stat().st_mtime
+            except OSError:
+                self.price_at = None
             if names:
                 self.names = names
                 self.box['values'] = list(names)
                 self.box.set(next((n for n, s in names.items() if s == league), ''))
             self.overlay.reader = reader or self.overlay.reader
             self.due = time.monotonic() + (REFRESH if fresh else RETRY)
-        if not self.busy and time.monotonic() >= self.due:
+        now = time.monotonic()
+        if not self.busy and now >= self.due:
             self.start()
-            if self.version in ('', 'latest', 'unknown'):
-                self.check_version()
+        if self.version in ('', 'latest', 'unknown') and now >= self.version_due:
+            self.check_version()
         if self.version == 'restart':
             self.unlock()       # or the new program says it is already open
-            update.restart()
-            return self.root.destroy()
+            try:
+                update.restart()
+            except OSError as e:
+                logger.warning('restart failed: %s', e)
+                self.version = 'failed'
+            else:
+                return self.root.destroy()
         self.show()
         if self.whatsnew:
             self.show_notes(f'อัปเดตเป็น v{update.VERSION} แล้ว', self.whatsnew)
@@ -285,9 +304,10 @@ class App:
         put(self.switch, text='เปิดอยู่ · กดเพื่อปิด (F6)' if o.on else 'ปิดอยู่ · กดเพื่อเปิด (F6)',
             bg=GREEN if o.on else DIM, activebackground=GREEN if o.on else DIM, fg=BG)
         if rd:
-            at = time.strftime('%d/%m %H:%M', time.localtime(prices.price_file(self.league).stat().st_mtime))
+            at = time.strftime('%d/%m %H:%M', time.localtime(self.price_at)) if self.price_at is not None else '?'
             old = self.failed and not self.busy
-            put(self.price, text=f'1 Divine = {rd.divine:.1f} chaos · ' + (f'โหลดใหม่ไม่ได้ ใช้ราคาเก่า {at}' if old else f'ราคาเมื่อ {at}'), fg=RED if old else TEXT)
+            prefix = f'1 Divine = {rd.divine:.1f} chaos · ' if rd.divine > 0 else ''
+            put(self.price, text=prefix + (f'โหลดใหม่ไม่ได้ ใช้ราคาเก่า {at}' if old else f'ราคาเมื่อ {at}'), fg=RED if old else TEXT)
         else:
             put(self.price, text='ยังไม่มีราคา', fg=DIM)
         put(self.again, text='กำลังอัปเดต...' if self.busy else 'อัปเดตราคาตอนนี้',
@@ -328,6 +348,7 @@ def pick(names):
 
 
 def main():
+    log.setup(prices.DIR)
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel32.CreateMutexW.restype, kernel32.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]

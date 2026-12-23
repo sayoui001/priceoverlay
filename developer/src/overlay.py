@@ -13,12 +13,15 @@ import tkinter as tk
 from ctypes import wintypes
 
 import cv2
+import mss
 import numpy as np
-from PIL import ImageGrab
 
 import expedition
+import log
 import match as M
 import stash
+
+logger = log.get('overlay')
 
 TITLE = 'Path of Exile 2'
 HOTKEY, HOTKEY_NAME = 0x75, 'F6'    # virtual key code
@@ -50,11 +53,11 @@ def game_rect():
 
 
 def price_text(chaos, divine, exalted):
-    if chaos >= divine:
+    if divine > 0 and chaos >= divine:
         return f'{chaos / divine:.1f}d', '#ffd24a'
     if chaos >= 1:
         return f'{chaos:.0f}c' if chaos >= 10 else f'{chaos:.1f}c', '#ffffff' if chaos >= 5 else '#b8c4d0'
-    return f'{chaos / exalted:.0f}ex' if chaos >= exalted / 2 else '<1ex', '#7d8894'
+    return f'{chaos / exalted:.0f}ex' if exalted > 0 and chaos >= exalted / 2 else '<1ex', '#7d8894'
 
 
 class Reader:
@@ -65,8 +68,11 @@ class Reader:
         self.items = items
         self.book = expedition.Book(names or {})
         self.tabs = {stash.PART[t]: stash.Tab(items, places, stash.FRAMES_OWN.get(t, stash.FRAMES)) for t, places in stash.LAYOUT.items()}     # {part: Tab}
-        self.divine, self.exalted = items['Divine Orb']['chaos'], items['Exalted Orb']['chaos']
+        fallback = names or {}
+        self.divine = items['Divine Orb']['chaos'] if 'Divine Orb' in items else fallback.get('Divine Orb', 0.0)
+        self.exalted = items['Exalted Orb']['chaos'] if 'Exalted Orb' in items else fallback.get('Exalted Orb', 0.0)
         self.h = None
+        self.favours_open = False
 
     def resize(self, h):
         self.h = h
@@ -111,7 +117,9 @@ class Reader:
     def read(self, img):
         """[(column, row, width, text, colour)] for a grab of box(), or [] when the Favours window is closed."""
         if not self.open(img):
+            self.favours_open = False
             return []
+        self.favours_open = True
         x0, y0 = self.box()[:2]
         x0, y0 = x0 - self.move[0] * self.k, y0 - self.move[1] * self.k
         s = round(self.cell)
@@ -174,17 +182,17 @@ class Reader:
 
     def stash(self, img, parts):
         """The same for the special stash tabs, img a grab of stash_box(parts): price of one."""
+        active = tuple(p for p in self.tabs if parts.get(p, True))
         small = cv2.resize(img, (96, 90), interpolation=cv2.INTER_AREA).astype(np.int16)
-        if self.last is not None and self.last[0] == tuple(parts.items()) and np.abs(small - self.last[1]).max() < 12:
-            return self.last[2]     # nothing moved
+        if self.last is not None and self.last[0] == active and np.count_nonzero(np.abs(small - self.last[1]) > 12) < 12:
+            return self.last[2]     # nothing moved (ignore 1-3 stray pixels from cursor/particles)
         e, out = stash.edges(img, self.k), []
-        for p, t in self.tabs.items():
-            if parts.get(p, True):
-                found = t.read(img, e)
-                if found:
-                    out = [(x, y, *price_text(self.items[name]['chaos'], self.divine, self.exalted), 's') for name, x, y in found]
-                    break
-        self.last = tuple(parts.items()), small, out
+        for p in active:
+            found = self.tabs[p].read(img, e)
+            if found:
+                out = [(x, y, *price_text(self.items[name]['chaos'], self.divine, self.exalted), 's') for name, x, y in found]
+                break
+        self.last = active, small, out
         return out
 
     def label(self, hit):
@@ -223,7 +231,23 @@ class Overlay:
         # keep our labels out of the screen grab: a label over an icon hides it, so labels would blink on and off
         if not user32.SetWindowDisplayAffinity(wintypes.HWND(h), 0x11):
             raise OSError('needs Windows 10 version 2004 or later')
+        self.sct = mss.mss()
+        self.root.bind('<Destroy>', self._on_destroy)
         self.loop()
+
+    def _on_destroy(self, event):
+        if event.widget is self.root and getattr(self, 'sct', None) is not None:
+            self.sct.close()
+            self.sct = None
+
+    def grab(self, box):
+        """Grab screen rectangle (left, top, right, bottom) as a BGR numpy array."""
+        left, top, right, bottom = box
+        width, height = right - left, bottom - top
+        if width <= 0 or height <= 0:
+            raise ValueError(f'invalid capture box: {box}')
+        raw = self.sct.grab({'left': left, 'top': top, 'width': width, 'height': height})
+        return np.asarray(raw)[:, :, :3]
 
     def toggle(self):
         self.on = not self.on
@@ -238,7 +262,7 @@ class Overlay:
             try:
                 self.tick()
             except Exception as e:    # screen grab fails while the PC is locked or switching display mode
-                print('screen grab failed:', e)
+                logger.warning('screen grab failed: %s', e)
                 self.status = 'error'
                 self.draw(None, [])
             self.next = time.monotonic() + TICK / 1000
@@ -253,13 +277,16 @@ class Overlay:
         if self.reader.h != h:
             self.reader.resize(h)
         rd, labels = self.reader, []
-        grabs = [(rd.box(), rd.favours) if self.parts.get('favours', True) else None,
-                 (rd.book.box(), rd.expedition) if self.parts.get('expedition', True) else None,
-                 (rd.stash_box(self.parts), lambda img: rd.stash(img, self.parts)) if rd.stash_box(self.parts) else None]
-        for b, read in filter(None, grabs):
-            grab = ImageGrab.grab((x + b[0], y + b[1], x + b[2], y + b[3]), all_screens=True)
-            labels = read(cv2.cvtColor(np.array(grab), cv2.COLOR_RGB2BGR))
-            if labels:
+        stash_box = rd.stash_box(self.parts)
+        grabs = [('favours', rd.box(), rd.favours) if self.parts.get('favours', True) else None,
+                 ('expedition', rd.book.box(), rd.expedition) if self.parts.get('expedition', True) else None,
+                 ('stash', stash_box, lambda img: rd.stash(img, self.parts)) if stash_box else None]
+        for part, b, read in filter(None, grabs):
+            bx0, by0, bx1, by1 = max(0, b[0]), max(0, b[1]), min(w, b[2]), min(h, b[3])
+            if bx1 <= bx0 or by1 <= by0:
+                continue
+            labels = read(self.grab((x + bx0, y + by0, x + bx1, y + by1)))
+            if labels or (part == 'favours' and rd.favours_open):
                 break
         self.status, self.count = 'show' if labels else 'wait', len(labels)
         self.draw((x, y), labels)
