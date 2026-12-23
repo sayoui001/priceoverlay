@@ -17,8 +17,11 @@ import numpy as np
 from PIL import ImageGrab
 
 import expedition
+import log
 import match as M
 import stash
+
+logger = log.get('overlay')
 
 TITLE = 'Path of Exile 2'
 HOTKEY, HOTKEY_NAME = 0x75, 'F6'    # virtual key code
@@ -238,7 +241,7 @@ class Overlay:
             try:
                 self.tick()
             except Exception as e:    # screen grab fails while the PC is locked or switching display mode
-                print('screen grab failed:', e)
+                logger.warning('screen grab failed: %s', e)
                 self.status = 'error'
                 self.draw(None, [])
             self.next = time.monotonic() + TICK / 1000

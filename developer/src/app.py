@@ -12,9 +12,12 @@ import tkinter as tk
 import webbrowser
 from tkinter import messagebox, ttk
 
+import log
 import overlay
 import prices
 import update
+
+logger = log.get('app')
 
 NAME = 'Price Overlay'
 REFRESH = 30 * 60       # s between price downloads
@@ -197,21 +200,21 @@ class App:
             self.new = update.check()
             self.version = 'new' if self.new else 'latest'
         except Exception as e:
-            print('version check failed:', e)
+            logger.warning('version check failed: %s', e)
             self.version = 'unknown'
 
     def read_notes(self):
         try:
             self.whatsnew = update.notes() or 'ไม่มีรายละเอียด'
         except Exception as e:
-            print('release notes failed:', e)
+            logger.warning('release notes failed: %s', e)
 
     def install(self):
         try:
             update.install(self.new)
             self.version = 'restart'
         except Exception as e:
-            print('update failed:', e)
+            logger.warning('update failed: %s', e)
             self.version = 'failed'
 
     def choose(self, _):
@@ -236,7 +239,7 @@ class App:
             if not self.names:
                 names = prices.leagues()
         except Exception as e:
-            print('league list failed:', e)
+            logger.warning('league list failed: %s', e)
         league = league or pick(names)
         f = prices.price_file(league)
         before = f.stat().st_mtime_ns if f.exists() else 0
@@ -247,7 +250,7 @@ class App:
             if height:
                 reader.resize(height)       # slow, so not in the window's thread
         except Exception as e:
-            print('price download failed:', e)
+            logger.warning('price download failed: %s', e)
         self.done = league, names, reader, fresh
 
     def poll(self):
@@ -334,6 +337,7 @@ def pick(names):
 
 
 def main():
+    log.setup(prices.DIR)
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel32.CreateMutexW.restype, kernel32.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]

@@ -12,7 +12,10 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+import log
 from match import load_icon
+
+logger = log.get('prices')
 
 LEAGUE = 'conquerors'       # used when the league list cannot be downloaded
 API = 'https://api.poe2scout.com/poe2/Leagues'
@@ -135,7 +138,7 @@ def load(offline=False, league=LEAGUE, progress=lambda done, total: None):
         except Exception as e:
             if not f.exists():
                 raise
-            print('price download failed, using the copy from', time.ctime(f.stat().st_mtime), '-', e)
+            logger.warning('price download failed, using the copy from %s - %s', time.ctime(f.stat().st_mtime), e)
     items = {k: v for k, v in json.loads(f.read_text(encoding='utf-8')).items() if not k.startswith(SKIP)}
     for k in list(items):
         items[k]['icon'] = load_icon(icon_file(items[k]['url']))
