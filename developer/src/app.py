@@ -52,6 +52,7 @@ class App:
         self.names = {}                 # {league name: slug}
         self.busy, self.done, self.failed = False, None, False
         self.progress, self.due, self.tried = '', 0, -RETRY
+        self.price_at = None            # cached mtime of the active league's price file
         self.new, self.version = None, ''     # newer release, and what the version button is doing: see VERSION_TEXT
         self.whatsnew = None            # release notes to show once, after an update
         self.build()
@@ -218,6 +219,7 @@ class App:
         self.box.selection_clear()
         if slug != self.league:
             self.league = slug
+            self.price_at = None
             self.overlay.reader = None      # never show prices of the other league
             save_settings(league=slug)
             self.start()
@@ -252,6 +254,10 @@ class App:
         if self.done:
             (league, names, reader, fresh), self.done, self.busy = self.done, None, False
             self.league, self.failed = league, not fresh
+            try:
+                self.price_at = prices.price_file(league).stat().st_mtime
+            except OSError:
+                self.price_at = None
             if names:
                 self.names = names
                 self.box['values'] = list(names)
@@ -285,7 +291,7 @@ class App:
         put(self.switch, text='เปิดอยู่ · กดเพื่อปิด (F6)' if o.on else 'ปิดอยู่ · กดเพื่อเปิด (F6)',
             bg=GREEN if o.on else DIM, activebackground=GREEN if o.on else DIM, fg=BG)
         if rd:
-            at = time.strftime('%d/%m %H:%M', time.localtime(prices.price_file(self.league).stat().st_mtime))
+            at = time.strftime('%d/%m %H:%M', time.localtime(self.price_at)) if self.price_at is not None else '?'
             old = self.failed and not self.busy
             put(self.price, text=f'1 Divine = {rd.divine:.1f} chaos · ' + (f'โหลดใหม่ไม่ได้ ใช้ราคาเก่า {at}' if old else f'ราคาเมื่อ {at}'), fg=RED if old else TEXT)
         else:
