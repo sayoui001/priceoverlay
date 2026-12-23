@@ -276,6 +276,7 @@ class TestAppPriceTimestampCaching(unittest.TestCase):
         self.a.failed = False
         self.a.progress = ''
         self.a.due = float('inf')
+        self.a.version_due = float('inf')
         self.a.tried = -app.RETRY
         self.a.new = None
         self.a.whatsnew = None

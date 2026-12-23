@@ -53,11 +53,11 @@ def game_rect():
 
 
 def price_text(chaos, divine, exalted):
-    if chaos >= divine:
+    if divine > 0 and chaos >= divine:
         return f'{chaos / divine:.1f}d', '#ffd24a'
     if chaos >= 1:
         return f'{chaos:.0f}c' if chaos >= 10 else f'{chaos:.1f}c', '#ffffff' if chaos >= 5 else '#b8c4d0'
-    return f'{chaos / exalted:.0f}ex' if chaos >= exalted / 2 else '<1ex', '#7d8894'
+    return f'{chaos / exalted:.0f}ex' if exalted > 0 and chaos >= exalted / 2 else '<1ex', '#7d8894'
 
 
 class Reader:
@@ -68,7 +68,9 @@ class Reader:
         self.items = items
         self.book = expedition.Book(names or {})
         self.tabs = {stash.PART[t]: stash.Tab(items, places, stash.FRAMES_OWN.get(t, stash.FRAMES)) for t, places in stash.LAYOUT.items()}     # {part: Tab}
-        self.divine, self.exalted = items['Divine Orb']['chaos'], items['Exalted Orb']['chaos']
+        fallback = names or {}
+        self.divine = items['Divine Orb']['chaos'] if 'Divine Orb' in items else fallback.get('Divine Orb', 0.0)
+        self.exalted = items['Exalted Orb']['chaos'] if 'Exalted Orb' in items else fallback.get('Exalted Orb', 0.0)
         self.h = None
         self.favours_open = False
 
@@ -180,17 +182,17 @@ class Reader:
 
     def stash(self, img, parts):
         """The same for the special stash tabs, img a grab of stash_box(parts): price of one."""
+        active = tuple(p for p in self.tabs if parts.get(p, True))
         small = cv2.resize(img, (96, 90), interpolation=cv2.INTER_AREA).astype(np.int16)
-        if self.last is not None and self.last[0] == tuple(parts.items()) and np.abs(small - self.last[1]).max() < 12:
-            return self.last[2]     # nothing moved
+        if self.last is not None and self.last[0] == active and np.count_nonzero(np.abs(small - self.last[1]) > 12) < 12:
+            return self.last[2]     # nothing moved (ignore 1-3 stray pixels from cursor/particles)
         e, out = stash.edges(img, self.k), []
-        for p, t in self.tabs.items():
-            if parts.get(p, True):
-                found = t.read(img, e)
-                if found:
-                    out = [(x, y, *price_text(self.items[name]['chaos'], self.divine, self.exalted), 's') for name, x, y in found]
-                    break
-        self.last = tuple(parts.items()), small, out
+        for p in active:
+            found = self.tabs[p].read(img, e)
+            if found:
+                out = [(x, y, *price_text(self.items[name]['chaos'], self.divine, self.exalted), 's') for name, x, y in found]
+                break
+        self.last = active, small, out
         return out
 
     def label(self, hit):
@@ -280,7 +282,10 @@ class Overlay:
                  ('expedition', rd.book.box(), rd.expedition) if self.parts.get('expedition', True) else None,
                  ('stash', stash_box, lambda img: rd.stash(img, self.parts)) if stash_box else None]
         for part, b, read in filter(None, grabs):
-            labels = read(self.grab((x + b[0], y + b[1], x + b[2], y + b[3])))
+            bx0, by0, bx1, by1 = max(0, b[0]), max(0, b[1]), min(w, b[2]), min(h, b[3])
+            if bx1 <= bx0 or by1 <= by0:
+                continue
+            labels = read(self.grab((x + bx0, y + by0, x + bx1, y + by1)))
             if labels or (part == 'favours' and rd.favours_open):
                 break
         self.status, self.count = 'show' if labels else 'wait', len(labels)

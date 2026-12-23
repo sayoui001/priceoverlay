@@ -79,8 +79,12 @@ class Book:
         """Scores [rune, y] of every rune in column n, for tile centres y0 to y1 (px in img)."""
         t = self.runes[0].shape[0]
         x, slack = round((FIRST_X + n * PITCH) * self.k - t / 2), max(2, round(3 * self.k))
-        top = round(y0 - t / 2)
-        part = img[max(top, 0):round(y1 + t / 2), x - slack:x + t + slack]
+        ih, iw = img.shape[:2]
+        top, bot = max(0, round(y0 - t / 2)), min(ih, round(y1 + t / 2))
+        left, right = max(0, x - slack), min(iw, x + t + slack)
+        if bot - top < t or right - left < t:
+            return np.zeros((min(INK), 0), np.float32)
+        part = img[top:bot, left:right]
         s = np.stack([cv2.matchTemplate(part, r, cv2.TM_CCOEFF_NORMED).max(1) for r in self.runes])
         for extra, rune in INK.items():
             s[rune] = np.maximum(s[rune], s[extra])
@@ -96,15 +100,22 @@ class Book:
         """[(centre y, rewards)] of the rows in the working picture."""
         y0, y1 = round((TOP + self.dy) * self.k) - self.area()[1], round((BOTTOM + self.dy) * self.k) - self.area()[1]
         t = self.runes[0].shape[0]
-        first = self.column(img, 0, y0 + t / 2, y1 - t / 2).max(0)
+        col0 = self.column(img, 0, y0 + t / 2, y1 - t / 2)
+        if not col0.shape[1]:
+            return []
+        first = col0.max(0)
         out = []
         while first.max() > SEEN:
             at = int(first.argmax())
             first[max(0, at - round(ROW_GAP * self.k)):at + round(ROW_GAP * self.k)] = 0
             y = y0 + at + t / 2
-            tiles = []
-            for n in range(MOST):
-                s = self.column(img, n, max(y - 3 * self.k, t / 2), y + 3 * self.k).max(1)
+            r = round(3 * self.k)
+            tiles = [col0[:, max(0, at - r):at + r + 1].max(1)]
+            for n in range(1, MOST):
+                col = self.column(img, n, max(y - 3 * self.k, t / 2), y + 3 * self.k)
+                if not col.shape[1]:
+                    break
+                s = col.max(1)
                 if s.max() < SEEN:
                     break
                 tiles.append(s)

@@ -66,11 +66,16 @@ def install(new):
     if hashlib.sha256(data).hexdigest() != new['sha256'].lower():
         raise ValueError('checksum does not match')
     NEW.write_bytes(data)
-    EXE.replace(OLD)
+    try:
+        EXE.replace(OLD)
+    except OSError:
+        NEW.unlink(missing_ok=True)
+        raise
     try:
         NEW.replace(EXE)
     except OSError:
         OLD.replace(EXE)
+        NEW.unlink(missing_ok=True)
         raise
 
 
@@ -83,8 +88,11 @@ def clean():
     """Delete unpacked files left by a crash, and the previous version; it may still be closing."""
     if SINGLE:
         for d in UNPACKED.parent.glob('_MEI*'):
-            if UNPACKED.parent.name == 'run' and d != UNPACKED and time.time() - d.stat().st_mtime > 3600:
-                shutil.rmtree(d, ignore_errors=True)
+            try:
+                if UNPACKED.parent.name == 'run' and d != UNPACKED and time.time() - d.stat().st_mtime > 3600:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                continue
         for _ in range(30):
             try:
                 OLD.unlink(missing_ok=True)
